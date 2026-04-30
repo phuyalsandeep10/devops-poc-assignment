@@ -98,9 +98,9 @@ app/
     index.html              → Web application
 
 cloudformation/
-    template.yaml           → Infrastructure as Code (AWS resources)
+  template.yaml           → Infrastructure as Code(AWS resources)
 
-REASONING.md                → Architecture decisions (Q3)
+REASONING.md                → Architecture decisions(Q3)
 
 README.md                   → Project documentation
 ```
