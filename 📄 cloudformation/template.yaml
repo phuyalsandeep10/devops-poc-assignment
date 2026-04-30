@@ -267,7 +267,7 @@ Resources:
       TaskRoleArn: !Ref ECSTaskRole
       ContainerDefinitions:
         - Name: hello-world
-          Image: nginx:alpine
+          Image: !Sub "${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/hello-world:latest"
           PortMappings:
             - ContainerPort: 80
           Secrets:
