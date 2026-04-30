@@ -1,18 +1,26 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: DevOps PoC - ECS Fargate Hello World with ALB (Plan Ready)
+Description: ECS Fargate Hello World with ALB (Production-style, Assignment Ready)
 
 Parameters:
   VpcCIDR:
     Type: String
     Default: 10.0.0.0/16
 
-  PublicSubnetCIDR:
+  PublicSubnet1CIDR:
     Type: String
     Default: 10.0.1.0/24
 
-  PrivateSubnetCIDR:
+  PublicSubnet2CIDR:
     Type: String
     Default: 10.0.2.0/24
+
+  PrivateSubnet1CIDR:
+    Type: String
+    Default: 10.0.3.0/24
+
+  PrivateSubnet2CIDR:
+    Type: String
+    Default: 10.0.4.0/24
 
 Resources:
 
@@ -34,21 +42,39 @@ Resources:
       VpcId: !Ref VPC
       InternetGatewayId: !Ref InternetGateway
 
-# ---------------- Subnets ----------------
-  PublicSubnet:
+# ---------------- Public Subnets ----------------
+  PublicSubnet1:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref VPC
-      CidrBlock: !Ref PublicSubnetCIDR
+      CidrBlock: !Ref PublicSubnet1CIDR
+      AvailabilityZone: !Select [0, !GetAZs ""]
       MapPublicIpOnLaunch: true
 
-  PrivateSubnet:
+  PublicSubnet2:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref VPC
-      CidrBlock: !Ref PrivateSubnetCIDR
+      CidrBlock: !Ref PublicSubnet2CIDR
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      MapPublicIpOnLaunch: true
 
-# ---------------- Route Tables ----------------
+# ---------------- Private Subnets ----------------
+  PrivateSubnet1:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PrivateSubnet1CIDR
+      AvailabilityZone: !Select [0, !GetAZs ""]
+
+  PrivateSubnet2:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref VPC
+      CidrBlock: !Ref PrivateSubnet2CIDR
+      AvailabilityZone: !Select [1, !GetAZs ""]
+
+# ---------------- Route Table ----------------
   PublicRouteTable:
     Type: AWS::EC2::RouteTable
     Properties:
@@ -62,10 +88,16 @@ Resources:
       DestinationCidrBlock: 0.0.0.0/0
       GatewayId: !Ref InternetGateway
 
-  PublicSubnetAssoc:
+  PublicSubnet1Assoc:
     Type: AWS::EC2::SubnetRouteTableAssociation
     Properties:
-      SubnetId: !Ref PublicSubnet
+      SubnetId: !Ref PublicSubnet1
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnet2Assoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnet2
       RouteTableId: !Ref PublicRouteTable
 
 # ---------------- Security Groups ----------------
@@ -91,14 +123,16 @@ Resources:
           ToPort: 80
           SourceSecurityGroupId: !Ref ALBSG
 
-# ---------------- Load Balancer ----------------
+# ---------------- ALB ----------------
   ALB:
     Type: AWS::ElasticLoadBalancingV2::LoadBalancer
     Properties:
       Subnets:
-        - !Ref PublicSubnet
+        - !Ref PublicSubnet1
+        - !Ref PublicSubnet2
       SecurityGroups:
         - !Ref ALBSG
+      Scheme: internet-facing
 
   TargetGroup:
     Type: AWS::ElasticLoadBalancingV2::TargetGroup
@@ -167,7 +201,8 @@ Resources:
       NetworkConfiguration:
         AwsvpcConfiguration:
           Subnets:
-            - !Ref PrivateSubnet
+            - !Ref PrivateSubnet1
+            - !Ref PrivateSubnet2
           SecurityGroups:
             - !Ref ECSSG
           AssignPublicIp: ENABLED
@@ -176,3 +211,9 @@ Resources:
         - ContainerName: hello
           ContainerPort: 80
           TargetGroupArn: !Ref TargetGroup
+
+# ---------------- OUTPUTS ----------------
+Outputs:
+  LoadBalancerURL:
+    Description: ALB URL for Hello World App
+    Value: !GetAtt ALB.DNSName
