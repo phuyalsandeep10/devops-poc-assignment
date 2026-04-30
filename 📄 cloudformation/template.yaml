@@ -1,48 +1,48 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: ECS Fargate Hello World with ALB (Production-style, Assignment Ready)
+Description: "ECS Fargate with Multi-AZ VPC, NAT Gateway, Secrets Manager, and Auto Scaling"
 
 Parameters:
+  Environment:
+    Type: String
+    Default: production
   VpcCIDR:
     Type: String
     Default: 10.0.0.0/16
-
   PublicSubnet1CIDR:
     Type: String
     Default: 10.0.1.0/24
-
   PublicSubnet2CIDR:
     Type: String
     Default: 10.0.2.0/24
-
   PrivateSubnet1CIDR:
     Type: String
     Default: 10.0.3.0/24
-
   PrivateSubnet2CIDR:
     Type: String
     Default: 10.0.4.0/24
 
 Resources:
-
-# ---------------- VPC ----------------
+  # VPC
   VPC:
     Type: AWS::EC2::VPC
     Properties:
       CidrBlock: !Ref VpcCIDR
       EnableDnsSupport: true
       EnableDnsHostnames: true
+      Tags:
+        - Key: Name
+          Value: !Sub "${Environment}-vpc"
 
-# ---------------- Internet Gateway ----------------
+  # Internet Gateway
   InternetGateway:
     Type: AWS::EC2::InternetGateway
-
   AttachGateway:
     Type: AWS::EC2::VPCGatewayAttachment
     Properties:
       VpcId: !Ref VPC
       InternetGatewayId: !Ref InternetGateway
 
-# ---------------- Public Subnets ----------------
+  # Public Subnets (2 AZs)
   PublicSubnet1:
     Type: AWS::EC2::Subnet
     Properties:
@@ -50,7 +50,6 @@ Resources:
       CidrBlock: !Ref PublicSubnet1CIDR
       AvailabilityZone: !Select [0, !GetAZs ""]
       MapPublicIpOnLaunch: true
-
   PublicSubnet2:
     Type: AWS::EC2::Subnet
     Properties:
@@ -59,14 +58,13 @@ Resources:
       AvailabilityZone: !Select [1, !GetAZs ""]
       MapPublicIpOnLaunch: true
 
-# ---------------- Private Subnets ----------------
+  # Private Subnets (2 AZs)
   PrivateSubnet1:
     Type: AWS::EC2::Subnet
     Properties:
       VpcId: !Ref VPC
       CidrBlock: !Ref PrivateSubnet1CIDR
       AvailabilityZone: !Select [0, !GetAZs ""]
-
   PrivateSubnet2:
     Type: AWS::EC2::Subnet
     Properties:
@@ -74,12 +72,11 @@ Resources:
       CidrBlock: !Ref PrivateSubnet2CIDR
       AvailabilityZone: !Select [1, !GetAZs ""]
 
-# ---------------- Route Table ----------------
+  # Public Route Table
   PublicRouteTable:
     Type: AWS::EC2::RouteTable
     Properties:
       VpcId: !Ref VPC
-
   PublicRoute:
     Type: AWS::EC2::Route
     DependsOn: AttachGateway
@@ -87,24 +84,66 @@ Resources:
       RouteTableId: !Ref PublicRouteTable
       DestinationCidrBlock: 0.0.0.0/0
       GatewayId: !Ref InternetGateway
-
   PublicSubnet1Assoc:
     Type: AWS::EC2::SubnetRouteTableAssociation
     Properties:
       SubnetId: !Ref PublicSubnet1
       RouteTableId: !Ref PublicRouteTable
-
   PublicSubnet2Assoc:
     Type: AWS::EC2::SubnetRouteTableAssociation
     Properties:
       SubnetId: !Ref PublicSubnet2
       RouteTableId: !Ref PublicRouteTable
 
-# ---------------- Security Groups ----------------
-  ALBSG:
+  # NAT Gateway (Single for cost optimization - balances HA with cost)
+  NatEIP:
+    Type: AWS::EC2::EIP
+    Properties:
+      Domain: vpc
+  NatGateway:
+    Type: AWS::EC2::NatGateway
+    Properties:
+      AllocationId: !GetAtt NatEIP.AllocationId
+      SubnetId: !Ref PublicSubnet1
+
+  # Private Route Tables
+  PrivateRouteTable1:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+  PrivateRoute1:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable1
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGateway
+  PrivateSubnet1Assoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnet1
+      RouteTableId: !Ref PrivateRouteTable1
+
+  PrivateRouteTable2:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref VPC
+  PrivateRoute2:
+    Type: AWS::EC2::Route
+    Properties:
+      RouteTableId: !Ref PrivateRouteTable2
+      DestinationCidrBlock: 0.0.0.0/0
+      NatGatewayId: !Ref NatGateway
+  PrivateSubnet2Assoc:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PrivateSubnet2
+      RouteTableId: !Ref PrivateRouteTable2
+
+  # Security Groups (Least Privilege)
+  ALBSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: Allow HTTP from internet
+      GroupDescription: ALB Security Group
       VpcId: !Ref VPC
       SecurityGroupIngress:
         - IpProtocol: tcp
@@ -112,18 +151,75 @@ Resources:
           ToPort: 80
           CidrIp: 0.0.0.0/0
 
-  ECSSG:
+  ECSSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
-      GroupDescription: Allow traffic from ALB
+      GroupDescription: ECS Security Group
       VpcId: !Ref VPC
       SecurityGroupIngress:
         - IpProtocol: tcp
           FromPort: 80
           ToPort: 80
-          SourceSecurityGroupId: !Ref ALBSG
+          SourceSecurityGroupId: !Ref ALBSecurityGroup
 
-# ---------------- ALB ----------------
+  # Secrets Manager
+  AppSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub "${Environment}/app-secret"
+      SecretString: '{"API_KEY":"sample-api-key","DB_PASSWORD":"sample-db-password"}'
+
+  # IAM Roles (Least Privilege)
+  ECSExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: SecretsManagerAccess
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !Ref AppSecret
+
+  ECSTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ReadSecrets
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !Ref AppSecret
+
+  # CloudWatch Log Group
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/ecs/${Environment}/hello-world"
+      RetentionInDays: 7
+
+  # Application Load Balancer
   ALB:
     Type: AWS::ElasticLoadBalancingV2::LoadBalancer
     Properties:
@@ -131,7 +227,7 @@ Resources:
         - !Ref PublicSubnet1
         - !Ref PublicSubnet2
       SecurityGroups:
-        - !Ref ALBSG
+        - !Ref ALBSecurityGroup
       Scheme: internet-facing
 
   TargetGroup:
@@ -153,25 +249,11 @@ Resources:
         - Type: forward
           TargetGroupArn: !Ref TargetGroup
 
-# ---------------- ECS ----------------
+  # ECS Cluster
   ECSCluster:
     Type: AWS::ECS::Cluster
 
-# ---------------- IAM Role ----------------
-  TaskExecutionRole:
-    Type: AWS::IAM::Role
-    Properties:
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Effect: Allow
-            Principal:
-              Service: ecs-tasks.amazonaws.com
-            Action: sts:AssumeRole
-      ManagedPolicyArns:
-        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
-
-# ---------------- Task Definition ----------------
+  # Task Definition
   TaskDefinition:
     Type: AWS::ECS::TaskDefinition
     Properties:
@@ -181,39 +263,73 @@ Resources:
       NetworkMode: awsvpc
       RequiresCompatibilities:
         - FARGATE
-      ExecutionRoleArn: !Ref TaskExecutionRole
+      ExecutionRoleArn: !Ref ECSExecutionRole
+      TaskRoleArn: !Ref ECSTaskRole
       ContainerDefinitions:
-        - Name: hello
-          Image: nginx:latest
+        - Name: hello-world
+          Image: nginx:alpine
           PortMappings:
             - ContainerPort: 80
+          Secrets:
+            - Name: API_KEY
+              ValueFrom: !Ref AppSecret
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: ecs
 
-# ---------------- ECS Service ----------------
+  # ECS Service with Auto Scaling
   ECSService:
     Type: AWS::ECS::Service
     DependsOn: Listener
     Properties:
       Cluster: !Ref ECSCluster
       LaunchType: FARGATE
-      DesiredCount: 1
+      DesiredCount: 2
       TaskDefinition: !Ref TaskDefinition
-
       NetworkConfiguration:
         AwsvpcConfiguration:
           Subnets:
             - !Ref PrivateSubnet1
             - !Ref PrivateSubnet2
           SecurityGroups:
-            - !Ref ECSSG
-          AssignPublicIp: ENABLED
-
+            - !Ref ECSSecurityGroup
+          AssignPublicIp: DISABLED
       LoadBalancers:
-        - ContainerName: hello
+        - ContainerName: hello-world
           ContainerPort: 80
           TargetGroupArn: !Ref TargetGroup
 
-# ---------------- OUTPUTS ----------------
+  # Auto Scaling
+  AutoScalingTarget:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    Properties:
+      ServiceNamespace: ecs
+      ResourceId: !Sub "service/${ECSCluster}/${ECSService}"
+      ScalableDimension: ecs:service:DesiredCount
+      MinCapacity: 1
+      MaxCapacity: 4
+
+  ScalingPolicy:
+    Type: AWS::ApplicationAutoScaling::ScalingPolicy
+    Properties:
+      PolicyName: cpu-scaling-policy
+      PolicyType: TargetTrackingScaling
+      ScalingTargetId: !Ref AutoScalingTarget
+      TargetTrackingScalingPolicyConfiguration:
+        TargetValue: 70.0
+        PredefinedMetricSpecification:
+          PredefinedMetricType: ECSServiceAverageCPUUtilization
+
 Outputs:
   LoadBalancerURL:
-    Description: ALB URL for Hello World App
-    Value: !GetAtt ALB.DNSName
+    Description: URL for Hello World Application
+    Value: !Sub "http://${ALB.DNSName}"
+  SecretARN:
+    Description: Secrets Manager ARN
+    Value: !Ref AppSecret
+  ECSClusterName:
+    Description: ECS Cluster Name
+    Value: !Ref ECSCluster
